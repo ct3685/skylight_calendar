@@ -249,4 +249,6 @@ in-memory model of the Skylight list API (`tests/conftest.py`). They cover auth/
 item CRUD, outages and partial reads, and log/secret hygiene.
 `scripts/ha_core_smoke.py` boots a real Home Assistant 2026.11.1 core with the same fake
 (config flow, every todo action, outage, unload; real network calls are blocked).
-CI runs both, plus hassfest and HACS validation.
+CI runs both, plus hassfest and HACS validation. A new `version` in `manifest.json` merged to
+`main` is published as release `vX.Y.Z` automatically; bump it in every change users should
+receive, because the Marketplace offers releases, not commits.
