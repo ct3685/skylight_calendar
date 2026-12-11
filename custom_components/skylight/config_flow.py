@@ -1,7 +1,11 @@
 """Config flow: OAuth2 authorization_code + PKCE (no browser dev tools).
 
 Flow shape:
-  step_user          → show the authorize URL as a copyable link, tell the user
+  step_user          → menu: sign in with email and password, or in a browser.
+  step_password      → sign in on Skylight's hosted form for the user and read
+                       the code from its redirect (password_login.py); anything
+                       unexpected falls back to step_browser.
+  step_browser       → show the authorize URL as a copyable link, tell the user
                        to sign in and paste back either the full callback URL
                        or just the ?code=... value.
   step_pick_frame    → if the account has >1 frame, choose which one.
@@ -18,6 +22,7 @@ import secrets
 import urllib.parse as _up
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant.config_entries import (
@@ -28,8 +33,17 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import (
+    async_create_clientsession,
+    async_get_clientsession,
+)
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .api import (
     SkylightAPI,
@@ -51,6 +65,12 @@ from .const import (
     OAUTH_REDIRECT_URI,
     OAUTH_SCOPE,
     SCAN_INTERVAL_OPTIONS,
+)
+from .password_login import (
+    SkylightInvalidCredentials,
+    SkylightLoginError,
+    SkylightLoginUnreachable,
+    async_fetch_authorization_code,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -111,66 +131,145 @@ class SkylightConfigFlow(ConfigFlow, domain=DOMAIN):
         self._device_fingerprint: str = ""
         self._frames: list[dict] = []
 
-    # ── Primary user step ────────────────────────────────────────────────
+    # ── Primary user step: choose how to sign in ─────────────────────────
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
+        return self.async_show_menu(step_id="user", menu_options=["password", "browser"])
 
-        # Generate PKCE once per flow so refresh preserves it across form errors.
+    def _ensure_pkce(self) -> str:
+        """Authorize URL for this flow; PKCE is generated once per flow."""
         if not self._verifier:
             self._verifier, self._challenge = _pkce_pair()
+        return _authorize_url(self._challenge)
 
-        auth_url = _authorize_url(self._challenge)
+    # ── Email and password ──────────────────────────────────────────────
+
+    async def async_step_password(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        email = ""
+        if user_input is not None:
+            email = user_input[CONF_EMAIL].strip()
+            # A code is only issued for the challenge it was requested with,
+            # so every attempt starts a fresh PKCE pair.
+            self._verifier = ""
+            auth_url = self._ensure_pkce()
+            # Skylight ties the sign-in to the pending authorization through its
+            # session cookie, and HA's shared session keeps no cookies.
+            session = async_create_clientsession(
+                self.hass, auto_cleanup=False, cookie_jar=aiohttp.CookieJar()
+            )
+            try:
+                code = await async_fetch_authorization_code(
+                    session,
+                    email=email,
+                    password=user_input[CONF_PASSWORD],
+                    authorize_url=auth_url,
+                    redirect_uri=OAUTH_REDIRECT_URI,
+                )
+            except SkylightInvalidCredentials:
+                errors["base"] = "wrong_password"
+            except SkylightLoginError as err:
+                _LOGGER.warning(
+                    "Signing in to Skylight with a password failed (%s); "
+                    "falling back to signing in with a browser",
+                    err,
+                )
+                return await self.async_step_browser()
+            except SkylightLoginUnreachable as err:
+                _LOGGER.warning("Skylight sign-in could not complete: %s", err)
+                errors["base"] = "cannot_connect"
+            else:
+                result = await self._async_finish_with_code(code, errors)
+                if result is not None:
+                    return result
+            finally:
+                session.detach()
+
+        return self.async_show_form(
+            step_id="password",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_EMAIL, default=email or vol.UNDEFINED): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
+                    ),
+                    vol.Required(CONF_PASSWORD): TextSelector(
+                        TextSelectorConfig(
+                            type=TextSelectorType.PASSWORD, autocomplete="current-password"
+                        )
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
+    # ── Browser: sign in there and paste the code ───────────────────────
+
+    async def async_step_browser(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        auth_url = self._ensure_pkce()
 
         if user_input is not None:
             code = _extract_code(user_input.get(CONF_CODE, ""))
             if not code:
                 errors[CONF_CODE] = "invalid_code"
             else:
-                session = async_get_clientsession(self.hass)
-                # New fingerprint per install so multiple HA instances don't collide.
-                self._device_fingerprint = secrets.token_hex(16)
-                try:
-                    tokens = await exchange_authorization_code(
-                        session,
-                        code=code,
-                        code_verifier=self._verifier,
-                        device_fingerprint=self._device_fingerprint,
-                    )
-                    self._access_token = tokens["access_token"]
-                    self._refresh_token = tokens["refresh_token"]
-                    api = SkylightAPI(
-                        session=session,
-                        access_token=self._access_token,
-                        refresh_token=self._refresh_token,
-                        device_fingerprint=self._device_fingerprint,
-                    )
-                    self._frames = await api.get_frames()
-                except SkylightAuthError as err:
-                    _LOGGER.warning("Skylight sign-in failed: %s", err)
-                    errors["base"] = "invalid_auth"
-                except SkylightAPIError as err:
-                    _LOGGER.warning("Skylight sign-in could not complete: %s", err)
-                    errors["base"] = "cannot_connect"
-
-                if not errors:
-                    if self.source in (SOURCE_REAUTH, SOURCE_RECONFIGURE):
-                        return self._finish_reauth()
-                    if not self._frames:
-                        errors["base"] = "no_frames"
-                    elif len(self._frames) == 1:
-                        return await self._create_entry(self._frames[0])
-                    else:
-                        return await self.async_step_pick_frame()
+                result = await self._async_finish_with_code(code, errors)
+                if result is not None:
+                    return result
 
         return self.async_show_form(
-            step_id="user",
+            step_id="browser",
             data_schema=vol.Schema({vol.Required(CONF_CODE): str}),
             description_placeholders={"auth_url": auth_url},
             errors=errors,
         )
+
+    async def _async_finish_with_code(
+        self, code: str, errors: dict[str, str]
+    ) -> ConfigFlowResult | None:
+        """Exchange ``code`` and move on; None (with ``errors`` set) to re-show."""
+        session = async_get_clientsession(self.hass)
+        # New fingerprint per install so multiple HA instances don't collide.
+        self._device_fingerprint = secrets.token_hex(16)
+        try:
+            tokens = await exchange_authorization_code(
+                session,
+                code=code,
+                code_verifier=self._verifier,
+                device_fingerprint=self._device_fingerprint,
+            )
+            self._access_token = tokens["access_token"]
+            self._refresh_token = tokens["refresh_token"]
+            api = SkylightAPI(
+                session=session,
+                access_token=self._access_token,
+                refresh_token=self._refresh_token,
+                device_fingerprint=self._device_fingerprint,
+            )
+            self._frames = await api.get_frames()
+        except SkylightAuthError as err:
+            _LOGGER.warning("Skylight sign-in failed: %s", err)
+            errors["base"] = "invalid_auth"
+            return None
+        except SkylightAPIError as err:
+            _LOGGER.warning("Skylight sign-in could not complete: %s", err)
+            errors["base"] = "cannot_connect"
+            return None
+
+        if self.source in (SOURCE_REAUTH, SOURCE_RECONFIGURE):
+            return self._finish_reauth()
+        if not self._frames:
+            errors["base"] = "no_frames"
+            return None
+        if len(self._frames) == 1:
+            return await self._create_entry(self._frames[0])
+        return await self.async_step_pick_frame()
 
     # ── Frame selection ─────────────────────────────────────────────────
 

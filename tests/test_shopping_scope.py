@@ -20,7 +20,7 @@ def test_only_todo_platform_is_loaded() -> None:
     assert PLATFORMS == ["todo"]
     assert not (COMP / "services.yaml").exists()
     assert {p.stem for p in SOURCES} == {
-        "__init__", "api", "config_flow", "const", "coordinator", "todo",
+        "__init__", "api", "config_flow", "const", "coordinator", "password_login", "todo",
     }
 
 
@@ -48,6 +48,12 @@ def test_api_module_does_not_log() -> None:
     assert source.count("allow_redirects=False") == 2
 
 
+def test_password_login_does_not_log_or_follow_redirects_itself() -> None:
+    source = (COMP / "password_login.py").read_text(encoding="utf-8")
+    assert "_LOGGER" not in source and "logging" not in source
+    assert source.count("allow_redirects=False") == 1
+
+
 def test_no_dynamic_execution_shell_or_file_access() -> None:
     banned_calls = {"eval", "exec", "compile", "open", "__import__"}
     banned_modules = {"subprocess", "os", "shutil", "pickle", "pathlib"}
@@ -71,7 +77,7 @@ def test_manifest_has_no_third_party_requirements() -> None:
 def test_translations_match_and_render_newlines() -> None:
     strings = (COMP / "strings.json").read_text(encoding="utf-8")
     assert strings == (COMP / "translations" / "en.json").read_text(encoding="utf-8")
-    description = json.loads(strings)["config"]["step"]["user"]["description"]
+    description = json.loads(strings)["config"]["step"]["browser"]["description"]
     assert "\n2." in description and "\\n" not in description
 
 
