@@ -72,6 +72,10 @@ async def main() -> None:
 
 async def run(hass, fake: FakeSkylight, keep: str) -> None:
     flow = await hass.config_entries.flow.async_init("skylight", context={"source": "user"})
+    assert flow["type"] == "menu", flow
+    flow = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"next_step_id": "browser"}
+    )
     result = await hass.config_entries.flow.async_configure(
         flow["flow_id"], {"code": "https://ourskylight.com/welcome?code=good-code"}
     )

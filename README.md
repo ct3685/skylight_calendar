@@ -72,16 +72,28 @@ before you connect a household list.
 
 ## Installation (Home Assistant Marketplace / HACS)
 
-1. HACS → ⋮ → **Custom repositories** → add `https://github.com/ct3685/skylight_calendar`, type **Integration**.
-2. Open **Skylight (ToDo Lists Only)** → **Download** → restart Home Assistant.
+On Home Assistant 2026.11 or newer, HACS is built in as the Marketplace:
+
+1. Settings → **Marketplace** → **Add from link** → add `https://github.com/ct3685/skylight_calendar`,
+   type **Integration**. Adding a link needs the Marketplace to be connected to GitHub.
+2. Open **Skylight (ToDo Lists Only)** → **Install** → restart Home Assistant.
 3. This integration uses the domain `skylight`. Do not install another Skylight integration at the same time.
+
+On 2026.10 or older, use HACS → ⋮ → **Custom repositories** with the same link, then **Download** and restart.
+An existing HACS install moves to the Marketplace automatically when Home Assistant is updated to 2026.11.
 
 ### 1. Authenticate
 
-Skylight only redirects its OAuth client to its own web app (`ourskylight.com/welcome`),
-which immediately navigates away, so the code has to be captured from the browser's network log.
+Settings → Devices & services → **Add integration** → **Skylight (ToDo Lists Only)**, then choose:
 
-1. Settings → Devices & services → **Add integration** → **Skylight (ToDo Lists Only)**. Keep this dialog open.
+- **Sign in with email and password.** Home Assistant signs in on Skylight's own sign-in page
+  and reads the code itself. The password is sent only to `app.ourskylight.com` and is never
+  stored. If Skylight's page looks unexpected, the dialog switches to the browser method below.
+- **Sign in with a browser** (for accounts without a Skylight password). Skylight only redirects
+  its OAuth client to its own web app (`ourskylight.com/welcome`), which immediately navigates
+  away, so the code has to be captured from the browser's network log:
+
+1. Choose **Sign in with a browser** and keep the dialog open.
 2. In a new browser tab, press F12 → **Network** → tick **Preserve log**.
 3. In that tab, open the **Skylight sign-in** link from the dialog and sign in. If the browser
    is already signed in to Skylight, the login form may be skipped. Check it is the right account.
@@ -91,7 +103,7 @@ which immediately navigates away, so the code has to be captured from the browse
    If a code is rejected, open the same dialog link again. It stays valid until the dialog closes.
 6. If the account has several frames, pick the one with your lists.
 7. When tokens are later rejected (password change, revoked session), Home Assistant shows
-   **Re-authentication required**. Repeat steps 2–5 there.
+   **Re-authentication required**. Sign in again there, with either method.
 
 Never paste codes, URLs containing `code=`, or `.storage` files into issues or chats.
 
@@ -121,7 +133,8 @@ is still usable, but do not enable sync until it is fixed.
 
 ## Two-way sync with Alexa
 
-Use **[To-do List Sync](https://github.com/skornehl/ha-todo-sync)** (`todo_sync`, v0.1.3 reviewed).
+Use **[To-do List Sync](https://github.com/ct3685/ha-todo-sync)** (`todo_sync`), a fork of
+[skornehl/ha-todo-sync](https://github.com/skornehl/ha-todo-sync) with added safety guards.
 It only calls Home Assistant `todo.*` actions: no network access, no dependencies, MIT licence.
 It was reviewed for this use, and its merge logic was exercised against Alexa/Skylight scenarios:
 
@@ -162,8 +175,8 @@ Alexa normal voice usage is untouched: the Alexa integration keeps using Amazon'
 2. **Record both lists.** In Developer tools → Actions, run `todo.get_items` for the Alexa
    list and the Skylight list with `status: [needs_action, completed]`, and save the responses.
    This is your preview of what the first sync will merge, and your restore source.
-3. HACS → Custom repositories → `https://github.com/skornehl/ha-todo-sync` (Integration) →
-   download **To-do List Sync** (pin v0.1.3) → restart.
+3. Settings → Marketplace → Add from link → `https://github.com/ct3685/ha-todo-sync` (Integration) →
+   install **To-do List Sync** → restart.
 4. **Test pair first.** Pair a throwaway Alexa list (if your Alexa integration exposes custom
    lists) with the `HA Test` Skylight list. Settings → Devices & services → Add integration →
    **To-do List Sync**: **List A = the Alexa entity**, **List B = the Skylight entity**.
@@ -196,8 +209,8 @@ Alexa normal voice usage is untouched: the Alexa integration keeps using Amazon'
 - **Pause sync:** Settings → Devices & services → To-do List Sync → the pair → ⋮ → **Disable**.
   Lists stop changing immediately. Re-enabling resumes from the stored snapshot.
 - **Restore items:** re-add anything lost from the `todo.get_items` records from setup step 2, or restore the backup.
-- **Roll back this integration:** HACS → Skylight (ToDo Lists Only) → ⋮ → **Redownload** → choose the previous
-  version, restart. Disable sync first.
+- **Roll back this integration:** disable sync first, then restore the backup made before setting up sync.
+  This fork publishes no releases, so the Marketplace has no earlier version to install.
 - **Update safely:** disable sync pairs, update, restart, confirm the Skylight entities load
   and the disposable-list test still passes, then re-enable sync. Review upstream changes
   individually; do not blindly replace this fork with upstream.
